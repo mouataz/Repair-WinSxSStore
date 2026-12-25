@@ -23,6 +23,18 @@ Les deux scripts partagent le même moteur d'analyse et de réparation.
 
 ---
 
+## Captures d'écran
+
+**Audit global** : constats classés par sévérité, plan de remédiation et console intégrée.
+
+![Onglet Audit & plan](docs/images/gui-audit.png)
+
+**Réparation profonde** : synthèse des phases DISM / SFC / StartComponentCleanup et sortie en direct.
+
+![Onglet Réparation](docs/images/gui-reparation.png)
+
+---
+
 ## Sommaire
 
 1. [Fonctionnalités](#fonctionnalités)
