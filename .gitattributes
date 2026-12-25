@@ -1,0 +1,7 @@
+# Les scripts PowerShell doivent rester identiques octet par octet :
+# une signature Authenticode est invalidee par toute conversion de fin de ligne ou d encodage.
+*.ps1  -text
+*.psm1 -text
+*.psd1 -text
+*.md   text eol=lf
+*.png  binary
