@@ -15,6 +15,10 @@ corrections avec sauvegarde, vérification et procédure d'annulation.
 
 Les deux scripts partagent le même moteur d'analyse et de réparation.
 
+> **Version 3.0 (préversion, pas encore validée sur un vrai Windows Server)** : un programme Python livré sous forme d'un exécutable unique (graphique, console et audit
+> planifié) reprend les fonctions de ces deux scripts et corrige plusieurs de leurs défauts.
+> Voir [docs/PROGRAMME-PYTHON.md](docs/PROGRAMME-PYTHON.md).
+
 > [!WARNING]
 > La levée du verrou `SessionsPending\Exclusive` et le déplacement de fichiers de session CBS
 > sont des manipulations **non documentées par Microsoft**. Réalisez un **snapshot ou une
