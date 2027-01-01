@@ -44,7 +44,6 @@ Register-ScheduledTask -TaskName 'Audit WinSxS' -Action $a -Trigger $t -Principa
   un redémarrage sans fin.
 - Un service désactivé dispose de sa propre étape. L'étape précédente (RESET) le laissait désactivé.
 - Si la clé `SessionsPending` est absente, les sessions corrompues sont tout de même traitées.
-
 - Des `.mum` absents de `servicing\Packages` ne mènent plus à la réparation sur place. DISM les recherche lui-même
   (« CBS MUM Missing ») : son contrôle complet fait foi. La liste est conservée dans `Audit_Mum_Absents.csv`.
   Sous Windows 11, l'absence est attendue pour les mises à jour installées par le client `UpdateAgent`
@@ -58,7 +57,6 @@ Register-ScheduledTask -TaskName 'Audit WinSxS' -Action $a -Trigger $t -Principa
 - La réparation se termine par un `ScanHealth` complet (désactivable) : `CheckHealth` seul ne fait que relire la
   dernière conclusion enregistrée.
 - Un contrôle qui échoue rend l'audit « incomplet » ; il ne conclut jamais à un magasin sain.
-
 - Le résultat de chaque contrôle complet lancé par le programme est conservé (`Dernier_Controle_DISM.json`).
 - Le détail de la réparation est conservé (`Repair_Elements_Repares.csv`, `Repair_Extrait_CBS.txt`), car Windows
   archive puis purge `CBS.log`.
