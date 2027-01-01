@@ -72,9 +72,9 @@ Register-ScheduledTask -TaskName 'Audit WinSxS' -Action $a -Trigger $t -Principa
 Les sauvegardes `.reg` et `.clixml` créées par les scripts 2.0 peuvent être restaurées avec ce programme.
 
 ## Limites
-- **Préversion** : testée sous Wine avec DISM et SFC simulés, puis sur un poste Windows 11 (audit et réparation par
-  Windows Update). Pas encore validée sur un vrai Windows Server.
-  Commencez par `--audit` sur un serveur de test, avec un snapshot.
+- **Validation** : audit et réparation par Windows Update validés sur un poste Windows 11. Pas encore essayé sur un vrai
+  Windows Server. La levée du verrou CBS, les sources ISO / WIM, la source patchée et la réparation sur place n'ont pas
+  été testées en conditions réelles. Commencez par `--audit` sur un serveur de test, avec un snapshot.
 - PowerShell n'est plus utilisé que pour monter et démonter les ISO.
 - DISM, SFC, `reg`, `takeown`, `icacls`, `sc`, `wevtutil`, `expand` et `shutdown` restent les outils de Windows.
 - Sur Windows Server 2012 R2, le runtime C universel (KB2999226) doit être présent.
