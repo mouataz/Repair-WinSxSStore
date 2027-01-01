@@ -20,6 +20,25 @@ sessions, packages), établit un **plan de remédiation ordonné**, puis exécut
 
 ---
 
+## Captures d'écran
+
+**Audit** : constats classés par gravité, plan de remédiation et console intégrée.
+
+![Onglet Audit & plan de la version 3.0.0](docs/images/gui-3-audit.png)
+
+**Réparation profonde** : synthèse des étapes, terminée par un contrôle complet du magasin.
+
+![Onglet Réparation de la version 3.0.0](docs/images/gui-3-reparation.png)
+
+**Verrou CBS et sessions** : détection, mise en quarantaine, contrôle et annulation.
+
+![Onglet Verrou CBS & sessions de la version 3.0.0](docs/images/gui-3-verrou.png)
+
+*Interface de la version 3.0.0 sur une machine de démonstration : données et résultats de DISM simulés. L'aspect des
+boutons et des polices peut différer légèrement sous Windows.*
+
+---
+
 ## Sommaire
 
 1. [Démarrage rapide](#démarrage-rapide)
