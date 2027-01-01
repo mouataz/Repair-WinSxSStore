@@ -15,6 +15,13 @@ corrections avec sauvegarde, vérification et procédure d'annulation.
 
 Les deux scripts partagent le même moteur d'analyse et de réparation.
 
+> **Version 3.0** : un programme Python, livré sous forme d'un exécutable unique (graphique, console et audit planifié),
+> reprend les fonctions de ces deux scripts et corrige plusieurs de leurs défauts.
+> Téléchargement : [Releases](https://github.com/mouataz/Repair-WinSxSStore/releases/latest).
+> Documentation : [docs/PROGRAMME-PYTHON.md](docs/PROGRAMME-PYTHON.md).
+>
+> Validé sur Windows 11 (audit et réparation) ; **pas encore essayé sur un vrai Windows Server**. Commencez par `--audit`.
+
 > [!WARNING]
 > La levée du verrou `SessionsPending\Exclusive` et le déplacement de fichiers de session CBS
 > sont des manipulations **non documentées par Microsoft**. Réalisez un **snapshot ou une
