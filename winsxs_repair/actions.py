@@ -207,8 +207,22 @@ class RepairResult:
     recommendations: list = field(default_factory=list)
 
 
+def _write_repair_details(ctx: Context, post: logs.Analysis) -> None:
+    """Conserve le détail des éléments traités : CBS.log est archivé puis purgé par Windows."""
+    if post.error_lines:
+        with open(os.path.join(ctx.log_dir, "Repair_Extrait_CBS.txt"), "w", encoding="utf-8-sig") as fh:
+            fh.write("\n".join(post.error_lines[:50000]) + "\n")
+    if post.fixed:
+        write_items_csv(os.path.join(ctx.log_dir, "Repair_Elements_Repares.csv"), post.fixed.values())
+    ctx.say(f"Éléments identifiés dans CBS.log : réparés={len(post.fixed)}, non réparés={len(post.unresolved)}")
+    detected = next((s.detected for s in reversed(post.scans) if s.complete), None)
+    known = len(post.fixed) + len(post.unresolved)
+    if detected is not None and detected != known:
+        ctx.say(f"DISM annonce {detected} corruption(s), {known} identifiée(s) : voir Repair_Extrait_CBS.txt.", WARN)
+
+
 def repair(ctx: Context, allow_wu: bool = False, scan: bool = False, sfc: bool = True,
-           cleanup: bool = True) -> RepairResult:
+           cleanup: bool = True, verify: bool = True) -> RepairResult:
     res = RepairResult()
     ctx.say("RÉPARATION PROFONDE DU MAGASIN DE COMPOSANTS", STEP)
 
@@ -237,6 +251,7 @@ def repair(ctx: Context, allow_wu: bool = False, scan: bool = False, sfc: bool =
         ctx.say(t)
     res.unresolved = post.unresolved
     res.summary["Éléments"] = f"réparés={len(post.fixed)}, non réparés={len(post.unresolved)}"
+    _write_repair_details(ctx, post)
     if post.unresolved:
         path = os.path.join(ctx.log_dir, "Repair_Elements_Non_Repares.csv")
         write_items_csv(path, post.unresolved)
@@ -275,10 +290,26 @@ def repair(ctx: Context, allow_wu: bool = False, scan: bool = False, sfc: bool =
             res.summary["Nettoyage"] = "ignoré (ne jamais purger un magasin corrompu)"
             ctx.say("Nettoyage ignoré : le magasin n'est pas sain.", WARN)
 
-    after = check_health(ctx)          # preuve de l'état final, sans devoir relancer un audit
+    after = check_health(ctx)
+    if verify and healthy and after == "Healthy":
+        # CheckHealth ne fait que relire la dernière conclusion enregistrée : seul un contrôle complet,
+        # après le nettoyage, prouve que le magasin est sain.
+        ctx.say("DISM /ScanHealth (contrôle final complet)", STEP)
+        start = datetime.now()
+        final = ctx.dism("/Online /Cleanup-Image /ScanHealth", "Repair_ScanHealth_Final.log")
+        left = analyze_since(ctx, start).unresolved
+        res.summary["Contrôle final"] = f"ScanHealth {final}, éléments corrompus={len(left)}"
+        healthy = final.ok and not left
+        if left:
+            res.unresolved = left
+            path = os.path.join(ctx.log_dir, "Repair_Elements_Non_Repares.csv")
+            write_items_csv(path, left)
+            res.recommendations.append(f"Le contrôle final trouve encore {len(left)} élément(s) corrompu(s) ({path}) : "
+                                       "relancer la réparation ; si cela persiste, fournir une source locale de même build/UBR.")
+        after = check_health(ctx)
     res.summary["État final"] = after
     res.success = healthy and after == "Healthy"
-    ctx.say(f"CheckHealth après réparation : {after}", OK if after == "Healthy" else WARN)
+    ctx.say(f"État après réparation : {after}", OK if res.success else WARN)
     if after != "Healthy" and not res.recommendations:
         res.recommendations.append("Redémarrer puis relancer l'audit." if res.reboot else
                                    "Relancer avec /ScanHealth et une source locale de même build/UBR.")

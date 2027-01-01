@@ -7,8 +7,8 @@ from PyInstaller.utils.win32.versioninfo import (
 
 ROOT = os.path.dirname(SPECPATH)
 with open(os.path.join(ROOT, "winsxs_repair", "__init__.py"), encoding="utf-8") as fh:
-    VERSION = re.search(r'__version__ = "([\d.]+)"', fh.read())[1]
-numbers = tuple(int(x) for x in VERSION.split(".")) + (0,)
+    VERSION = re.search(r'__version__ = "([^"]+)"', fh.read())[1]
+numbers = tuple(int(x) for x in VERSION.split("-")[0].split(".")) + (0,)
 
 version_info = VSVersionInfo(
     ffi=FixedFileInfo(filevers=numbers, prodvers=numbers),

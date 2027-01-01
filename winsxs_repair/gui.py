@@ -207,8 +207,9 @@ class App(tk.Tk):
         self.opt_wu = self._check(bar, "Windows Update en complément des sources")
         self.opt_sfc = self._check(bar, "SFC /SCANNOW", True)
         self.opt_clean = self._check(bar, "StartComponentCleanup si sain", True)
+        self.opt_verify = self._check(bar, "/ScanHealth final", True)
         self._text(f, "CheckHealth -> [ScanHealth] -> RestoreHealth (toutes les sources) -> analyse de tous les éléments -> "
-                      "[SFC] -> [nettoyage, uniquement si sain] -> CheckHealth de contrôle.")
+                      "[SFC] -> [nettoyage, uniquement si sain] -> CheckHealth -> [ScanHealth final].")
         self.repair_text = tk.Text(f, font=("Consolas", 10), state="disabled", wrap="word")
         self.repair_text.pack(fill="both", expand=True, pady=3)
 
@@ -424,7 +425,7 @@ class App(tk.Tk):
             self.plan.insert("end", a.verdict)
         self.audit_summary.configure(text=(
             f"Constats : {len(a.findings)} | Non réparés : {len(a.logs.unresolved)} | Sessions XML corrompues : {len(a.xml.bad)} | "
-            f".mum manquants : {len(a.packages.missing_mum) if a.packages else '?'} | CheckHealth : {a.health} | "
+            f".mum absents : {len(a.packages.missing_mum) if a.packages else '?'} | CheckHealth : {a.health} | "
             f"Durée : {a.seconds:.0f} s"))
 
     def _show_finding(self, _event):
@@ -521,7 +522,8 @@ class App(tk.Tk):
         if not self.ctx.sources and not self.ask("Aucune source locale : DISM utilisera Windows Update / WSUS. Continuer ?"):
             return
         self.start("Réparation profonde", actions.repair, allow_wu=self.opt_wu.get(), scan=self.opt_scan.get(),
-                   sfc=self.opt_sfc.get(), cleanup=self.opt_clean.get(), done=self.show_repair)
+                   sfc=self.opt_sfc.get(), cleanup=self.opt_clean.get(), verify=self.opt_verify.get(),
+                   done=self.show_repair)
 
     def show_repair(self, r):
         lines = [f"=== Réparation du {datetime.now():%d/%m/%Y %H:%M} ==="]
@@ -534,7 +536,8 @@ class App(tk.Tk):
         if r.reboot:
             self.warn("DISM demande un redémarrage (3010).")
         elif r.success:
-            self.info("Réparation terminée : CheckHealth confirme un magasin sain.")
+            self.info("Réparation terminée : " + ("le contrôle complet final ne trouve plus aucune corruption." if "Contrôle final" in r.summary
+                                                  else "CheckHealth ne signale plus de corruption."))
         else:
             self.warn("Réparation incomplète : voir la synthèse et les recommandations.")
 

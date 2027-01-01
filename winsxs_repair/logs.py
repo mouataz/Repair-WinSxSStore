@@ -87,13 +87,21 @@ class Scan:
     result: str = ""
     detected: Optional[int] = None
     repaired: Optional[int] = None
-    complete: bool = False
+    step: str = ""
     items: dict = field(default_factory=dict)
 
     @property
+    def complete(self) -> bool:
+        """DISM est allé au bout : résultat 0, ou dernière étape annoncée comme la fin de l'opération.
+
+        Le libellé de cette étape varie selon les versions de Windows : il ne suffit pas à lui seul.
+        """
+        return self.detected is not None and self.repaired is not None and (
+            self.result == "0x00000000" or "entire operation completes" in self.step.lower())
+
+    @property
     def clean(self) -> bool:
-        return self.complete and self.detected is not None and not self.items \
-            and self.detected <= (self.repaired or 0)
+        return self.complete and not self.items and self.detected <= self.repaired
 
 
 @dataclass
@@ -264,18 +272,18 @@ def analyze(files: Iterable[str], since: Optional[datetime] = None,
                     if "operation: detect" in low:
                         scan.operation = line.split("peration:", 1)[1].strip()
                     elif "last successful step" in low:
-                        scan.complete = "entire operation completes" in low
+                        scan.step = line[low.index("last successful step"):].partition(":")[2].strip()
                     elif "total detected corruption" in low:
                         m = _RX_NUM.search(line, low.index("total detected"))
                         scan.detected = int(m[1]) if m else None
                     elif "total repaired corruption" in low:
                         m = _RX_NUM.search(line, low.index("total repaired"))
                         scan.repaired = int(m[1]) if m else None
-                        if scan.complete:       # contrôle complet : il remplace l'état antérieur
-                            a.open_items = dict(scan.items)
                     m = _RX_RESULT.search(line)
                     if m:
                         scan.result = "0x" + m[1][2:].upper().zfill(8)
+                    if scan.complete:           # contrôle complet : il remplace l'état antérieur
+                        a.open_items = dict(scan.items)
 
                 if not _RX_ERROR.search(line):
                     continue

@@ -275,7 +275,8 @@ class Console:
         scan = self.confirm("Exécuter /ScanHealth avant la réparation (diagnostic, plus long) ?")
         wu = bool(self.ctx.sources) and self.confirm("Autoriser aussi Windows Update/WSUS en complément des sources ?")
         clean = self.confirm("Lancer /StartComponentCleanup si le magasin est sain ?", True)
-        r = actions.repair(self.ctx, allow_wu=wu, scan=scan, cleanup=clean)
+        verify = self.confirm("Terminer par un contrôle complet /ScanHealth (preuve de l'état final) ?", True)
+        r = actions.repair(self.ctx, allow_wu=wu, scan=scan, cleanup=clean, verify=verify)
         print(self.color("\n------------------- SYNTHÈSE RÉPARATION -------------------", "33"))
         for k, v in r.summary.items():
             print(f" {k:<14}: {v}")
@@ -389,7 +390,7 @@ PENDING_WARNING = (
     "composants à moitié installés.\nEssayez d'abord un redémarrage, puis depuis WinRE : "
     "dism /Image:C:\\ /Cleanup-Image /RevertPendingActions (non pris en charge en ligne).")
 
-INPLACE_TEXT = """Ultime recours quand le magasin est trop endommagé (nombreux .mum manquants, image NonRepairable).
+INPLACE_TEXT = """Ultime recours quand le magasin est trop endommagé (image déclarée NonRepairable, ou réparations DISM en échec).
 setup.exe d'un média de MÊME version, MÊME édition et MÊME mode (Core / Desktop Experience) reconstruit
 WinSxS en conservant rôles, applications et données.
 

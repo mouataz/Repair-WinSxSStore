@@ -3,17 +3,18 @@
 from __future__ import annotations
 
 import csv
+import glob
 import json
 import os
 import re
 import time
-from concurrent.futures import ThreadPoolExecutor
+from concurrent.futures import ThreadPoolExecutor, wait
 from dataclasses import dataclass, field
 from datetime import datetime, timedelta
 from typing import Optional
 from xml.parsers import expat
 
-from . import logs, winapi
+from . import APP_NAME, __version__, logs, winapi
 from .core import (CBS, CBS_ABNORMAL, CBS_STATES, CRITICAL_HRESULTS, ERR, OK, SESSION_HRESULTS,
                    SESSIONS_PENDING, STEP, WARN, Context, hint)
 
@@ -74,6 +75,7 @@ class PackageReport:
     total: int = 0
     abnormal: list = field(default_factory=list)     # (nom, état, libellé)
     missing_mum: list = field(default_factory=list)
+    agent_mum: list = field(default_factory=list)    # .mum absents, mais jamais déposés par UpdateAgent
 
 
 @dataclass
@@ -187,7 +189,11 @@ def package_states(ctx: Context) -> Optional[PackageReport]:
         if state in CBS_ABNORMAL or state not in CBS_STATES:
             rep.abnormal.append((name, f"0x{state:X}", label))
         if state in (0x70, 0x80) and mums is not None and name.lower() not in mums:
-            rep.missing_mum.append(name)
+            # Windows 11 : les mises à jour installées par UpdateAgent n'y déposent pas de manifeste.
+            # Windows Server : les manifestes sont présents, leur absence reste un signal.
+            client = str(winapi.value(f"{CBS}\\Packages\\{name}", "InstallClient") or "")
+            agent = ctx.os.installation.lower() == "client" and client.lower().startswith("updateagent")
+            (rep.agent_mum if agent else rep.missing_mum).append(name)
     return rep
 
 
@@ -217,7 +223,10 @@ def log_files(ctx: Context, cbs_only: bool = False, days: Optional[int] = None,
                     r = ctx.run("expand.exe", f'"{e.path}" -F:* "{dest}"', echo=False, track=False)
                     if not r.ok:
                         ctx.say(f"Décompression impossible de {e.name} (code {r.hex}).", WARN)
-                found += [(when, os.path.join(dest, f)) for f in os.listdir(dest)]
+                inside = os.listdir(dest)
+                if not inside:
+                    ctx.say(f"Archive sans contenu lisible, ignorée : {e.name}.", WARN)
+                found += [(when, os.path.join(dest, f)) for f in inside]
     files = [p for _, p in sorted(found)]
     if os.path.exists(ctx.cbs_log):
         files.append(ctx.cbs_log)
@@ -226,10 +235,54 @@ def log_files(ctx: Context, cbs_only: bool = False, days: Optional[int] = None,
     return files
 
 
+def read_logs(ctx: Context, since: Optional[datetime] = None, **which) -> logs.Analysis:
+    """Analyse des journaux, reprise si Windows les a archivés entre leur listage et leur lecture.
+
+    Le démarrage de la maintenance (même par /CheckHealth) peut renommer CBS.log en CbsPersist_* :
+    son contenu serait sinon perdu pour l'audit, sans aucune erreur.
+    """
+    files = log_files(ctx, **which)
+    for _ in range(3):
+        result = logs.analyze(files, since)
+        now = log_files(ctx, **which)
+        if now == files:
+            break
+        files = now
+    return result
+
+
+SCAN_FILE = "Dernier_Controle_DISM.json"
+
+
 def analyze_since(ctx: Context, since: datetime) -> logs.Analysis:
     """Analyse limitée à une opération, y compris si CBS.log a été archivé pendant celle-ci."""
-    return logs.analyze(log_files(ctx, cbs_only=True, days=1, newer_than=since),
-                        since.replace(microsecond=0))
+    post = read_logs(ctx, since.replace(microsecond=0), cbs_only=True, days=1, newer_than=since)
+    last = next((s for s in reversed(post.scans) if s.complete and s.start), None)
+    if last:
+        with open(os.path.join(ctx.log_dir, SCAN_FILE), "w", encoding="utf-8") as fh:
+            json.dump({"start": last.start.isoformat(), "operation": last.operation, "result": last.result, "step": last.step,
+                       "detected": last.detected, "repaired": last.repaired, "open": list(last.items)}, fh, indent=2)
+    return post
+
+
+def recall_scans(ctx: Context, lg: logs.Analysis) -> None:
+    """Ajoute les contrôles DISM lancés par ce programme dont CBS.log n'a plus la trace."""
+    limit = datetime.now() - timedelta(days=ctx.persist_days)
+    known = {s.start for s in lg.scans}
+    root = os.path.dirname(ctx.log_dir)
+    for path in glob.glob(os.path.join(glob.escape(root), "WinSxS_Repair_Logs_*", SCAN_FILE)):
+        try:
+            with open(path, encoding="utf-8") as fh:
+                d = json.load(fh)
+            start = datetime.fromisoformat(d["start"])
+            scan = logs.Scan(start, os.path.basename(os.path.dirname(path)), d["operation"], d["result"],
+                             d["detected"], d["repaired"], d["step"], dict.fromkeys(d["open"]))
+        except (OSError, ValueError, KeyError, TypeError):
+            continue
+        if start >= limit and start not in known:
+            known.add(start)
+            lg.scans.append(scan)
+    lg.scans.sort(key=lambda s: s.start or datetime.min)
 
 
 def check_health(ctx: Context) -> str:
@@ -266,7 +319,7 @@ def setup_events(ctx: Context) -> list:
 # --- Audit -----------------------------------------------------------------------------------------
 def run_audit(ctx: Context, deep: bool = False) -> Audit:
     t0 = time.perf_counter()
-    ctx.say("AUDIT GLOBAL DU MAGASIN DE COMPOSANTS", STEP)
+    ctx.say(f"AUDIT GLOBAL DU MAGASIN DE COMPOSANTS (v{__version__})", STEP)
     findings: list = []
 
     def add(sev, cat, msg, action=""):
@@ -322,13 +375,14 @@ def run_audit(ctx: Context, deep: bool = False) -> Audit:
                 f"(accès refusés : {xml.denied}, en cours d'écriture : {xml.skipped})", OK)
 
     # E-H. Contrôles longs et indépendants : en parallèle
-    ctx.say(f"En parallèle : packages CBS, journaux (<= {ctx.persist_days} j), DISM /CheckHealth, journal Setup...")
+    ctx.say(f"Packages CBS, journaux (<= {ctx.persist_days} j), journal Setup, puis DISM /CheckHealth...")
     with ThreadPoolExecutor(4) as pool:
         jobs = {
             "packages": pool.submit(package_states, ctx),
-            "logs": pool.submit(lambda: logs.analyze(log_files(ctx))),
-            "health": pool.submit(check_health, ctx),
+            "logs": pool.submit(read_logs, ctx),
             "events": pool.submit(setup_events, ctx)}
+        wait([jobs["logs"]])                    # DISM peut archiver CBS.log : le lire d'abord
+        jobs["health"] = pool.submit(check_health, ctx)
         done = {}
         for name, default in (("packages", None), ("logs", None), ("health", "Inconnu"), ("events", [])):
             try:
@@ -338,6 +392,7 @@ def run_audit(ctx: Context, deep: bool = False) -> Audit:
                 add(MOYEN, "Audit", f"Contrôle « {name} » non effectué : {exc}")
                 done[name] = default
     pkg, lg, health = done["packages"], done["logs"] or logs.Analysis(), done["health"]
+    recall_scans(ctx, lg)
     ctx.say(f"{len(lg.files)} journal(aux) lus ({lg.bytes_read / 2 ** 20:.0f} Mo) ; CheckHealth : {health}",
             OK if health == "Healthy" else WARN)
     for path, why in lg.unreadable:
@@ -366,10 +421,10 @@ def run_audit(ctx: Context, deep: bool = False) -> Audit:
                 + ("(transaction en attente)." if waiting else "alors qu'aucun redémarrage n'est en attente."),
                 "REBOOT" if waiting else "REPAIR")
         if pkg.missing_mum:
-            many = len(pkg.missing_mum) > 20
-            add(CRITIQUE if many else ELEVE, "Manifestes",
-                f"{len(pkg.missing_mum)} package(s) Installed/Permanent sans fichier .mum dans servicing\\Packages.",
-                "INPLACE" if many else "REPAIR")
+            _mum_finding(add, len(pkg.missing_mum), lg.last_clean_scan, health)
+        if pkg.agent_mum:
+            add("INFO", "Manifestes", f"{len(pkg.agent_mum)} package(s) sans fichier .mum, installés par le client UpdateAgent de "
+                "Windows 11 : absence attendue, sans action.")
 
     _log_findings(ctx, add, lg, boot, health)
 
@@ -383,7 +438,8 @@ def run_audit(ctx: Context, deep: bool = False) -> Audit:
     # I. Source et cohérence de version
     versions = logs.version_profile(lg.unresolved, ctx.os.build)
     if (lg.unresolved or health == "Repairable") and not ctx.sources:
-        add(ELEVE, "Source", "Corruption présente et aucune source locale configurée.", "SOURCE")
+        add(ELEVE, "Source", "Corruption présente et aucune source locale configurée "
+            "(facultative si Windows Update est accessible).", "SOURCE")
     if ctx.sources and versions.max_revision:
         best = max(s.revision for s in ctx.sources)
         if best < versions.max_revision:
@@ -401,6 +457,23 @@ def run_audit(ctx: Context, deep: bool = False) -> Audit:
     ctx.last_audit = audit
     ctx.say(f"Audit terminé en {audit.seconds:.0f} s : {len(findings)} constat(s). Rapport : {audit.report}", OK)
     return audit
+
+
+def _mum_finding(add, count: int, clean: Optional[datetime], health: str) -> None:
+    """DISM recherche lui-même les .mum absents (« CBS MUM Missing ») : son contrôle complet fait foi.
+
+    Le listage de servicing\\Packages est un indice, jamais un motif de réparation sur place à lui seul.
+    """
+    text = f"{count} package(s) Installed/Permanent sans fichier .mum dans servicing\\Packages"
+    if health == "Repairable":
+        add(ELEVE, "Manifestes", f"{text} : la réparation DISM dira lesquels manquent réellement.", "REPAIR")
+    elif health == "NonRepairable":
+        add(ELEVE, "Manifestes", f"{text}.")
+    elif health == "Healthy" and clean:
+        add("INFO", "Manifestes", f"{text}, mais le contrôle complet de DISM du {clean:%d/%m/%Y %H:%M} "
+            "n'a rien laissé de corrompu.")
+    else:
+        add(MOYEN, "Audit", f"{text}, sans contrôle complet de DISM pour trancher : relancer l'audit avec /ScanHealth.")
 
 
 def _log_findings(ctx: Context, add, lg: logs.Analysis, boot: datetime, health: str) -> None:
@@ -444,14 +517,27 @@ def summary_lines(a: Audit) -> list:
             ("Sessions suspectes (journaux)", len(a.logs.sessions)),
             ("Sessions XML corrompues (fichiers)", len(a.xml.bad)),
             ("Packages en état anormal", len(a.packages.abnormal) if a.packages else "?"),
-            (".mum manquants", len(a.packages.missing_mum) if a.packages else "?"),
+            (".mum absents (hors UpdateAgent)", len(a.packages.missing_mum) if a.packages else "?"),
             ("État DISM (CheckHealth)", a.health),
             ("Dernier contrôle complet sain", a.logs.last_clean_scan or "aucun dans les journaux")]
     return [f"{k:<36}: {v}" for k, v in rows]
 
 
+_RX_SCAN_LINE = re.compile(r"\((?:p|fix)\)\s|Total (?:Detected|Repaired|Operation)", re.I)
+
+
+def _digest(lines, limit: int = 300) -> list:
+    """Une ligne par message distinct : un message répété 40 000 fois ne doit pas masquer les autres."""
+    groups: dict = {}
+    for ln in lines:
+        key = re.sub(r"0x[0-9a-f]+|\d+", "#", re.sub(r"^(\[[^\]]*\]) \S+ \S+", r"\1", ln), flags=re.I)
+        groups[key] = (groups.pop(key, (0, ""))[0] + 1, ln)
+    return [f"x{n} {ln}" for n, ln in groups.values()][-limit:]
+
+
 def write_report(ctx: Context, a: Audit) -> str:
     lines = [f"=== RAPPORT D'AUDIT WINSXS / CBS - {a.date:%d/%m/%Y %H:%M:%S} ===",
+             f"Programme : {APP_NAME} {__version__}",
              f"Serveur : {ctx.computer} | {ctx.os.caption} | {ctx.os.edition} / {ctx.os.installation} | {ctx.os.version}",
              f"Dernier démarrage : {a.boot:%d/%m/%Y %H:%M:%S} | Durée de l'audit : {a.seconds:.0f} s"]
 
@@ -467,7 +553,7 @@ def write_report(ctx: Context, a: Audit) -> str:
     section("JOURNAUX ANALYSÉS", a.logs.files)
     section("CONTRÔLES DU MAGASIN RELEVÉS", (
         f"{s.start} {s.operation or '?'} : résultat {s.result or '?'}, détectées {s.detected}, réparées {s.repaired}"
-        + ("" if s.complete else " (incomplet)") for s in a.logs.scans))
+        + f", étape « {s.step or '?'} »" + ("" if s.complete else " (incomplet)") for s in a.logs.scans))
     section("SESSIONS XML CORROMPUES", (f"{n} [{d:%d/%m/%Y %H:%M}] {r}" for n, r, d in a.xml.bad))
     section("SESSIONS CITÉES EN ERREUR", (f"{k}.xml (dernière fois : {v.last})" for k, v in a.logs.sessions.items()))
     section("PACKAGES KB / LCU CITÉS EN ERREUR", sorted(a.logs.kb_packages))
@@ -480,7 +566,10 @@ def write_report(ctx: Context, a: Audit) -> str:
     section("HRESULT", (f"{k} x{v.count} (dernière fois : {v.last}) {hint(k)}"
                         for k, v in sorted(a.logs.hresults.items(), key=lambda kv: -kv[1].count)))
     section("ÉVÉNEMENTS SETUP (erreurs, 30 j)", (f"{d} ID {i} : {m}" for d, i, m in a.events[:30]))
-    section("300 DERNIÈRES LIGNES D'ERREUR BRUTES", a.logs.error_lines[-300:], False)
+    scans = [ln for ln in a.logs.error_lines if _RX_SCAN_LINE.search(ln)]
+    section("LIGNES DES CONTRÔLES DU MAGASIN", scans[-3000:])
+    section("AUTRES LIGNES D'ERREUR, REGROUPÉES (nombre, dernière occurrence)",
+            _digest(ln for ln in a.logs.error_lines if not _RX_SCAN_LINE.search(ln)))
 
     path = os.path.join(ctx.log_dir, "Audit_Global.txt")
     with open(path, "w", encoding="utf-8-sig") as fh:
@@ -488,8 +577,12 @@ def write_report(ctx: Context, a: Audit) -> str:
     write_csv(os.path.join(ctx.log_dir, "Audit_Constats.csv"), ("Severity", "Category", "Message", "Action"),
               ((f.severity, f.category, f.message, f.action) for f in a.findings))
     write_items_csv(os.path.join(ctx.log_dir, "Audit_Composants_Corrompus.csv"), a.logs.unresolved)
+    if a.packages and (a.packages.missing_mum or a.packages.agent_mum):
+        write_csv(os.path.join(ctx.log_dir, "Audit_Mum_Absents.csv"), ("Package", "Expected"),
+                  [(n, "non") for n in a.packages.missing_mum] + [(n, "oui") for n in a.packages.agent_mum])
     with open(os.path.join(ctx.log_dir, "Audit_Global.json"), "w", encoding="utf-8") as fh:
-        json.dump({"date": a.date.isoformat(timespec="seconds"), "computer": ctx.computer, "os": ctx.os.version,
+        json.dump({"date": a.date.isoformat(timespec="seconds"), "version": __version__,
+                   "computer": ctx.computer, "os": ctx.os.version,
                    "health": a.health, "exit_code": a.exit_code, "findings": [vars(f) for f in a.findings],
                    "plan": [k for k, _ in a.plan], "exclusive": a.pending.exclusive,
                    "unresolved": len(a.logs.unresolved)}, fh, ensure_ascii=False, indent=2)

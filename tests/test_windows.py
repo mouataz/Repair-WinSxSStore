@@ -1,9 +1,11 @@
 """Tests de la couche Windows. Ils n'utilisent qu'une clé de registre et des dossiers temporaires."""
 import csv
+import dataclasses
 import json
 import os
 import sys
 import tempfile
+import time
 import unittest
 from datetime import datetime, timedelta
 from unittest import mock
@@ -15,7 +17,7 @@ if not winapi.IS_WINDOWS or not winapi.is_admin():
 
 import winreg
 
-from winsxs_repair import actions, audit, core
+from winsxs_repair import actions, audit, core, logs
 
 ROOT = r"SOFTWARE\WinSxSRepairTest"
 SP = ROOT + r"\SessionsPending"
@@ -33,7 +35,15 @@ def delete_tree(sub):
 def create(sub, **vals):
     with winreg.CreateKeyEx(winapi.HKLM, sub, 0, winreg.KEY_ALL_ACCESS | winreg.KEY_WOW64_64KEY) as k:
         for name, v in vals.items():
-            winreg.SetValueEx(k, name, 0, winreg.REG_DWORD, v)
+            winreg.SetValueEx(k, name, 0, winreg.REG_SZ if isinstance(v, str) else winreg.REG_DWORD, v)
+
+
+def scan(detected, repaired, *items):
+    """Résumé écrit par DISM dans CBS.log à la fin d'un contrôle complet."""
+    return ["=================================", "Checking System Update Readiness.", "", *items, "", "Summary:",
+            "Operation: Detect and Repair ", "Operation result: 0x0", "Last Successful Step: Entire operation completes.",
+            f"Total Detected Corruption:\t{detected}", f"Total Repaired Corruption:\t{repaired}",
+            "Total Operation Time: 816 seconds."]
 
 
 class EngineCase(unittest.TestCase):
@@ -256,9 +266,101 @@ class AuditTest(EngineCase):
         create(ROOT + r"\RebootPending")
         self.assertEqual(self.plan(), ["REBOOT"])
 
-    def test_mum_manquant(self):
+    def test_mum_absents_jamais_reparation_sur_place(self):
+        """Cas réel (Windows 11) : 1020 .mum non listés, 196 corruptions selon DISM, toutes réparées."""
+        for i in range(30):
+            self.package(f"P~{i}", 0x70, mum=False)
+        self.health = "The component store is repairable."
+        a = audit.run_audit(self.ctx)
+        self.assertEqual(([k for k, _ in a.plan], a.exit_code), (["SOURCE", "REPAIR"], 1))
+        self.health = "No component store corruption detected."
+        a = audit.run_audit(self.ctx)                    # sans contrôle complet : pas de conclusion
+        self.assertEqual((a.plan, a.exit_code, a.incomplete), ([], 1, True))
+        self.log(*scan(196, 196))
+        a = audit.run_audit(self.ctx)                    # le contrôle complet de DISM fait foi
+        self.assertEqual((a.plan, a.exit_code, a.incomplete), ([], 0, False))
+
+    def test_controle_dism_conserve_si_cbs_log_disparait(self):
+        """Cas réel : CBS.log vidé moins d'une heure après la réparation."""
         self.package("P~1", 0x70, mum=False)
-        self.assertEqual(self.plan(), ["REPAIR"])
+        start = datetime.now()
+        self.log(*scan(196, 196))
+        audit.analyze_since(self.ctx, start)
+        os.remove(self.ctx.cbs_log)
+        a = audit.run_audit(self.ctx)
+        self.assertEqual((a.plan, a.exit_code, len(a.logs.scans)), ([], 0, 1))
+        self.log(*scan(196, 196), when=start)            # toujours dans CBS.log : pas de doublon
+        self.assertEqual(len(audit.run_audit(self.ctx).logs.scans), 1)
+
+    def test_controle_dism_conserve_avec_corruption(self):
+        self.package("P~1", 0x70, mum=False)
+        start = datetime.now()
+        self.log(*scan(1, 0, "(p)\tCBS MUM Missing\t(n)\t\tP~31bf3856ad364e35~amd64~~10.0.26100.1"))
+        audit.analyze_since(self.ctx, start)
+        os.remove(self.ctx.cbs_log)
+        a = audit.run_audit(self.ctx)
+        self.assertEqual((a.logs.last_clean_scan, a.incomplete), (None, True))
+        with open(os.path.join(self.ctx.log_dir, audit.SCAN_FILE), "w") as fh:
+            fh.write("{illisible")
+        self.assertTrue(audit.run_audit(self.ctx).incomplete)
+
+    def rotate(self):
+        folder = os.path.dirname(self.ctx.cbs_log)
+        os.rename(self.ctx.cbs_log, os.path.join(folder, "CbsPersist_20261231233849.log"))
+        self.log("nouveau journal")
+
+    def test_cbs_log_archive_entre_listage_et_lecture(self):
+        """Cas réel : Windows renomme CBS.log à la seconde où l'audit le lit."""
+        self.package("P~1", 0x70, mum=False)
+        self.log(*scan(196, 196))
+        real, calls = logs.analyze, []
+
+        def analyze(files, since=None):
+            calls.append(files)
+            if len(calls) == 1:
+                self.rotate()
+            return real(files, since)
+        self.patch(logs, "analyze", side_effect=analyze)
+        a = audit.run_audit(self.ctx)
+        self.assertEqual((len(calls), len(a.logs.scans), a.exit_code), (2, 1, 0))
+
+    def test_dism_attend_la_fin_de_la_lecture(self):
+        self.log(*scan(0, 0))
+        real, order, run = logs.analyze, [], self.ctx.run
+
+        def slow(files, since=None):
+            time.sleep(0.3)
+            order.append("journaux")
+            return real(files, since)
+
+        def dism(exe, args="", **kw):
+            if "/CheckHealth" in args:
+                order.append("dism")
+            return run(exe, args, **kw)
+        self.patch(logs, "analyze", side_effect=slow)
+        self.ctx.run = dism
+        audit.run_audit(self.ctx)
+        self.assertEqual(order, ["journaux", "dism"])
+
+    def test_archive_vide_signalee(self):
+        open(os.path.join(os.path.dirname(self.ctx.cbs_log), "CbsPersist_20270101000000.cab"), "w").close()
+        audit.run_audit(self.ctx)
+        self.assertTrue(any("ignorée" in m for _, m in self.messages))
+
+    def test_mum_non_deposes_par_updateagent(self):
+        """Windows 11 seulement : sur Windows Server, un .mum absent reste à vérifier."""
+        self.package("P~1", 0x70, mum=False, InstallClient="UpdateAgentLCU")
+        self.package("P~2", 0x70, mum=False, InstallClient="DISM Package Manager Provider")
+        self.ctx.os = dataclasses.replace(self.ctx.os, installation="Server")
+        self.assertEqual(len(audit.package_states(self.ctx).missing_mum), 2)
+        self.ctx.os = dataclasses.replace(self.ctx.os, installation="Client")
+        a = audit.run_audit(self.ctx)
+        self.assertEqual((a.packages.missing_mum, a.packages.agent_mum, a.exit_code), (["P~2"], ["P~1"], 1))
+        with open(os.path.join(self.ctx.log_dir, "Audit_Mum_Absents.csv"), encoding="utf-8-sig") as fh:
+            self.assertEqual(fh.read().split(), ["Package;Expected", "P~2;non", "P~1;oui"])
+        self.package("P~2", 0x70)
+        a = audit.run_audit(self.ctx)
+        self.assertEqual((a.plan, a.exit_code, a.incomplete), ([], 0, False))
 
     def test_corruption_sans_source(self):
         self.health = "The component store is repairable."
@@ -307,6 +409,45 @@ class RepairTest(EngineCase):
         self.assertIn("0x800F081F", r.summary["RestoreHealth"])
         self.assertFalse(any("/StartComponentCleanup" in c for c in self.commands))
         self.assertTrue(r.recommendations)
+
+    def test_detail_des_elements_repares(self):
+        mum = "(p)\tCBS MUM Missing\t(w)\t(Fixed)\tP%d~31bf3856ad364e35~amd64~~10.0.26100.10248"
+        run = self.ctx.run
+
+        def restore(exe, args="", **kw):
+            if "/RestoreHealth" in args:
+                self.log(*scan(3, 3, mum % 1, mum % 2))
+            return run(exe, args, **kw)
+        self.ctx.run = restore
+        r = actions.repair(self.ctx, sfc=False)
+        self.assertTrue(r.success)
+        self.assertEqual(r.summary["Éléments"], "réparés=2, non réparés=0")
+        with open(os.path.join(self.ctx.log_dir, "Repair_Elements_Repares.csv"), encoding="utf-8-sig") as fh:
+            self.assertEqual(len(fh.read().split("\n")), 4)            # en-tête, 2 éléments, fin
+        self.assertTrue(os.path.exists(os.path.join(self.ctx.log_dir, "Repair_Extrait_CBS.txt")))
+        self.assertTrue(any("annonce 3 corruption(s), 2 identifiée(s)" in m for _, m in self.messages))
+
+    def test_controle_final_trouve_encore_une_corruption(self):
+        """Cas réel : CheckHealth disait « sain » après réparation, ScanHealth trouvait encore un fichier."""
+        left = "(p)\tCSI Payload Corrupt\t(n)\t\t\tamd64_x_31bf3856ad364e35_10.0.26100.10253_none_42ea90a42463900f\\r\\A.json"
+        run = self.ctx.run
+
+        def dism(exe, args="", **kw):
+            if "/ScanHealth" in args:
+                self.log(*scan(1, 0, left))
+            return run(exe, args, **kw)
+        self.ctx.run = dism
+        r = actions.repair(self.ctx, sfc=False)
+        self.assertEqual((r.success, len(r.unresolved), len(r.recommendations)), (False, 1, 1))
+        order = [next((k for k in ("RestoreHealth", "StartComponentCleanup", "ScanHealth") if k in c), "") for c in self.commands]
+        self.assertEqual([o for o in order if o], ["RestoreHealth", "StartComponentCleanup", "ScanHealth"])
+        os.remove(self.ctx.cbs_log)                      # les journaux ne sont datés qu'à la seconde
+        self.assertTrue(actions.repair(self.ctx, sfc=False, verify=False).success)
+
+    def test_messages_repetes_regroupes(self):
+        lines = [f"[CBS.log] 2027-01-01 00:03:{i % 60:02d}, Info CBS Failed to check membership [HRESULT = 0x8007051d]" for i in range(500)]
+        out = audit._digest(["[CBS.log] 2027-01-01 00:00:01, Info CBS Autre erreur 0x80070005", *lines])
+        self.assertEqual((len(out), out[0].split()[0], out[1].split()[0]), (2, "x1", "x500"))
 
     def test_sources_et_limitaccess(self):
         self.ctx.sources.append(core.Source("WIM", r"E:\sources\install.wim", 2, "v", 1))

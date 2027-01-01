@@ -45,23 +45,35 @@ Register-ScheduledTask -TaskName 'Audit WinSxS' -Action $a -Trigger $t -Principa
 - Un service désactivé dispose de sa propre étape. L'étape précédente (RESET) le laissait désactivé.
 - Si la clé `SessionsPending` est absente, les sessions corrompues sont tout de même traitées.
 
+- Des `.mum` absents de `servicing\Packages` ne mènent plus à la réparation sur place. DISM les recherche lui-même
+  (« CBS MUM Missing ») : son contrôle complet fait foi. La liste est conservée dans `Audit_Mum_Absents.csv`.
+  Sous Windows 11, l'absence est attendue pour les mises à jour installées par le client `UpdateAgent`
+  ([constat du projet octofleet](https://github.com/BenediktSchackenberg/octofleet/pull/609), non documenté par Microsoft).
+
 ### Interventions plus sûres
 - `Exclusive` est d'abord écrit au titre du privilège de restauration : **propriétaire et ACL restent intacts**.
   La prise de possession de la procédure 2.0 ne sert plus que de repli, après sauvegarde des ACL.
 - Les ACL des sessions mises en quarantaine sont conservées et rétablies à l'annulation.
 - `reset` : les services, dépendants compris, retrouvent leur état d'origine même en cas d'erreur.
-- La réparation se termine par un `CheckHealth` de contrôle : l'état « sain » est constaté, pas supposé.
+- La réparation se termine par un `ScanHealth` complet (désactivable) : `CheckHealth` seul ne fait que relire la
+  dernière conclusion enregistrée.
 - Un contrôle qui échoue rend l'audit « incomplet » ; il ne conclut jamais à un magasin sain.
 
+- Le résultat de chaque contrôle complet lancé par le programme est conservé (`Dernier_Controle_DISM.json`).
+- Le détail de la réparation est conservé (`Repair_Elements_Repares.csv`, `Repair_Extrait_CBS.txt`), car Windows
+  archive puis purge `CBS.log`.
+
 ### Efficacité
-- Packages, journaux, `CheckHealth` et journal *Setup* sont contrôlés en parallèle.
+- Packages, journaux et journal *Setup* sont contrôlés en parallèle. `CheckHealth` attend la fin de la lecture des
+  journaux, car il peut déclencher l'archivage de `CBS.log`.
 - Les index WIM/ESD sont lus directement dans le fichier, sans un appel à DISM par index.
 - La présence des `.mum` est vérifiée par un seul listage du dossier.
 
 Les sauvegardes `.reg` et `.clixml` créées par les scripts 2.0 peuvent être restaurées avec ce programme.
 
 ## Limites
-- **Préversion** : testée sous Wine avec DISM et SFC simulés, pas encore validée sur un vrai Windows Server.
+- **Préversion** : testée sous Wine avec DISM et SFC simulés, puis sur un poste Windows 11 (audit et réparation par
+  Windows Update). Pas encore validée sur un vrai Windows Server.
   Commencez par `--audit` sur un serveur de test, avec un snapshot.
 - PowerShell n'est plus utilisé que pour monter et démonter les ISO.
 - DISM, SFC, `reg`, `takeown`, `icacls`, `sc`, `wevtutil`, `expand` et `shutdown` restent les outils de Windows.

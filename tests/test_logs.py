@@ -11,11 +11,11 @@ FIXED = "wow64_microsoft-windows-audio-mmecore-acm_31bf3856ad364e35_10.0.26100.1
 MUM = "Microsoft-Windows-Client-Features-Package~31bf3856ad364e35~amd64~~10.0.26100.4291"
 
 
-def scan(day, items=(), detected=0, repaired=0, complete=True, stamped=True):
+def scan(day, items=(), detected=0, repaired=0, complete=True, stamped=True, step="Entire operation completes."):
     """Bloc « Checking System Update Readiness », horodaté à chaque ligne ou une seule fois."""
     body = ["=================================", "Checking System Update Readiness.", "", *items, "Summary:",
-            "Operation: Detect and Repair ", "Operation result: 0x0",
-            "Last Successful Step: " + ("Entire operation completes." if complete else "CSI store detect."),
+            "Operation: Detect and Repair ", "Operation result: " + ("0x0" if complete else "0x800f081f"),
+            "Last Successful Step: " + (step if complete else "Remove staged packages completes."),
             f"Total Detected Corruption:\t{detected}", f"\tCSI Payload Corruption:\t{detected}",
             f"Total Repaired Corruption:\t{repaired}"]
     head = f"2026-12-{day:02d} 10:00:00, Info                  CBS    "
@@ -80,6 +80,31 @@ class AnalysisTest(LogCase):
         a = self.analyze(scan(1, [self.bad], 1), scan(5, complete=False))
         self.assertEqual(len(a.unresolved), 1)
         self.assertIsNone(a.last_clean_scan)
+
+    def test_controle_complet_quel_que_soit_le_libelle_de_l_etape(self):
+        """Libellés relevés sur Windows 11 26200 : ni l'un ni l'autre n'est « Entire operation completes »."""
+        for step in ("Remove staged packages completes.", "Stage package detection completes."):
+            a = self.analyze(scan(1, [self.bad], 1), scan(5, step=step))
+            self.assertEqual((a.unresolved, a.last_clean_scan), ([], datetime(2026, 12, 5, 10)))
+            self.assertEqual(a.scans[-1].step, step)
+
+    def test_aucun_element_perdu_dans_un_gros_journal(self):
+        """196 éléments noyés dans des messages répétés, avec des blocs de lecture de toutes tailles."""
+        noise = "2026-12-05 10:00:00, Info                  CBS    Failed to check membership [HRESULT = 0x8007051d]"
+        items = [f"(p)\tCSI Payload Corrupt\t(w)\t(Fixed)\tamd64_x{i}_31bf3856ad364e35_10.0.26100.1150_none_06d213479664ce1c\\a.sys"
+                 for i in range(196)]
+        path = self.write([noise] * 5000 + scan(5, items, 196, 196) + [noise] * 5000)
+        for size in (997, 65536, logs.BLOCK):
+            with mock.patch.object(logs, "BLOCK", size):
+                a = logs.analyze([path])
+            self.assertEqual((len(a.fixed), len(a.unresolved), a.scans[0].clean), (196, 0, True))
+
+    def test_element_releve_sur_un_vrai_poste(self):
+        line = ("2027-01-01 00:50:52, Info                  CBS    (p)\tCSI Payload Corrupt\t(n)\t\t\tamd64_microsoft-windows-"
+                "professional-config_31bf3856ad364e35_10.0.26100.10253_none_42ea90a42463900f\\r\\Adjustments.json")
+        fixed, item = logs.parse_item(line)
+        self.assertEqual((fixed, item.type, item.file, item.version),
+                         (False, "CSI Payload Corrupt", "r\\Adjustments.json", "10.0.26100.10253"))
 
     def test_corruption_detectee_sans_detail_n_est_pas_saine(self):
         self.assertIsNone(self.analyze(scan(1, [], 3, 0)).last_clean_scan)

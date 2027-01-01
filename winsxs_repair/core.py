@@ -32,6 +32,7 @@ CBS_ABNORMAL = {0x05, 0x10, 0x30, 0x60, 0x65}     # Staged / Superseded / Perman
 
 HINTS = {
     "0x800F081F": "Source introuvable (CBS_E_SOURCE_MISSING) : fournir une source dont build ET UBR correspondent.",
+    "0x800F0805": "Package invalide ou introuvable (CBS_E_INVALID_PACKAGE).",
     "0x800F0906": "Téléchargement des fichiers source impossible (WU/WSUS inaccessible).",
     "0x800F0907": "Téléchargement bloqué par stratégie de groupe (installation de composants / source de réparation).",
     "0x800F0915": "Contenu de réparation introuvable.",
@@ -42,6 +43,8 @@ HINTS = {
     "0x80073712": "Magasin endommagé / manifeste manquant (ERROR_SXS_COMPONENT_STORE_CORRUPT).",
     "0x80070BC9": "Redémarrage requis avant toute maintenance (ERROR_FAIL_REBOOT_REQUIRED).",
     "0x80070002": "Fichier introuvable (souvent bénin dans CBS.log, à corréler).",
+    "0x8007051D": "Jeton d'emprunt d'identité absent (ERROR_NO_IMPERSONATION_TOKEN).",
+    "0x8007000D": "Données non valides (ERROR_INVALID_DATA).",
     "0x80070490": "Élément introuvable (ERROR_NOT_FOUND, souvent bénin dans CBS.log, à corréler).",
     "0xC1900210": "Analyse de compatibilité : aucun problème trouvé.",
     "0xC1900208": "Analyse de compatibilité : problème bloquant (application/pilote incompatible).",
